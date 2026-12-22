@@ -54,6 +54,12 @@ for k in list(urls)[len(brands):]:
   link=urljoin(urls[k],a['href'])
   if not link.startswith(urls[k].split('/')[0]+'//'+urls[k].split('/')[2]+'/'):continue
   if float(price)<=0:continue
+  if end:
+   try:
+    dd,mm=map(int,end[1].split('/'))
+    expiry=datetime(started.year+int(started.month==12 and mm==1),mm,dd).date()
+    if expiry<started.date():continue
+   except ValueError:continue
   status[k]+=1
   years=re.findall(r'20[0-9]{2}',name)
   items.setdefault((norm(name),typ),{})[k[0]]=dict(clearance=liquidation[0] if liquidation else None,year=years[0] if years else '',title=name,price=float(price),link=link,end=end[1] if end else '')
@@ -87,19 +93,51 @@ for i,w in list(out.items()):
   img=Image.open('raw/'+i+'.png').convert('RGBA');img=img.crop(img.getbbox());assert img.width/img.height < .39;img.save('dist/'+i+'.webp',quality=92)
   print(i,w['ref'],[v['price'] for v in w['shops'].values()],img.size)
  except Exception as e:print('skip',i,repr(e));del out[i]
-if len(out)<35 or any(sum(k in w['shops'] for w in out.values())<5 for k in 'cap'):
+# Reconcile Portuguese supermarket listings against the product page.
+from decimal import Decimal
+def reconcile(pair):
+ i,w=pair
+ v=w['shops'].get('p')
+ if not v:return
+ try:
+  time.sleep(1)
+  r=requests.get(v['link'],timeout=18)
+  r.raise_for_status()
+  if r.url.split('?')[0]!=v['link'].split('?')[0]:raise ValueError('redirect')
+  s=BeautifulSoup(r.content,'html.parser')
+  if not s.title or slug(v['title']) not in slug(tx(s.title)):raise ValueError('title')
+  sales=s.select('.sales [content]')
+  if not sales:raise ValueError('no price')
+  value=Decimal(sales[0]['content'])
+  if value!=Decimal(str(v['price'])):raise ValueError('price mismatch')
+  if len(sales)>1 and sales[1]['content']!=sales[0]['content']:raise ValueError('ambiguous')
+  v['source']='product'
+  v['checkedAt']=datetime.now(ZoneInfo('Europe/Lisbon')).isoformat(timespec='minutes')
+  print('Pingo Doce verified',i,value)
+ except Exception as e:
+  print('Pingo Doce omitted',i,type(e).__name__,str(e)[:70])
+  del w['shops']['p']
+if '--cached' not in sys.argv:
+ with concurrent.futures.ThreadPoolExecutor(2) as pool:list(pool.map(reconcile,out.items()))
+counts={k:sum(k in w['shops'] for w in out.values()) for k in 'cap'}
+unavailable=[k for k,n in counts.items() if n<5]
+for i,w in list(out.items()):
+ for k in unavailable:w['shops'].pop(k,None)
+ if not w['shops']:del out[i]
+print('Coverage',counts,'unavailable',unavailable)
+if len(out)<35 or len(unavailable)>1:
  raise ValueError('Recolha incompleta. Mantida a última versão.')
 if any(not 0<w['ref']<float('inf') for w in out.values()):raise ValueError('Referência inválida')
 f=Path('dist/data.json')
 old=json.loads(f.read_text()) if f.exists() else {}
-if len(out)<len(old.get('wines',{}))*.70:raise ValueError('Perda excessiva de referências')
+if not unavailable and len(out)<len(old.get('wines',{}))*.70:raise ValueError('Perda excessiva de referências')
 hist=old.get('history',{})
 # Never interpret a change of vintage or retailer SKU as a price drop.
 for i,w in out.items():
  prev=old.get('wines',{}).get(i,{})
  for k,v in w['shops'].items():
   earlier=prev.get('shops',{}).get(k,{})
-  if prev.get('year')!=w['year'] or earlier.get('link')!=v['link'] or earlier.get('year')!=v['year']:
+  if prev and earlier and (prev.get('year')!=w['year'] or earlier.get('link')!=v['link'] or earlier.get('year')!=v['year']):
    for h in hist.values():
     if i in h:
      h[i].pop(k,None)
@@ -110,5 +148,5 @@ cutoff=(started.date()-timedelta(days=89)).isoformat()
 hist={d:v for d,v in sorted(hist.items()) if cutoff<=d<=day}
 updated=started.isoformat(timespec='minutes')
 tmp=f.with_suffix('.tmp')
-tmp.write_text(json.dumps(dict(date=day,updatedAt=updated,wines=out,history=hist,status=status),ensure_ascii=False,allow_nan=False))
+tmp.write_text(json.dumps(dict(date=day,updatedAt=updated,wines=out,history=hist,status=status,unavailable=unavailable,coverage=counts),ensure_ascii=False,allow_nan=False))
 tmp.replace(f)
