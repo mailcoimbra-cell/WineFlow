@@ -5,9 +5,8 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/workflows/wineflow.yml', '*.py', '*.txt', 'dist/prices.js', 'alerts.cjs']
+    paths: ['*.py', '*.txt', 'dist/prices.js', 'alerts.cjs']
 permissions:
-  actions: read
   contents: write
   issues: write
 concurrency:
@@ -23,38 +22,11 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
-      - name: Registar execução e verificar as duas referências CARM
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          python - <<'PY'
-          import json,os,requests,bs4
-          from pathlib import Path
-          file=Path('dist/check.json')
-          d={'run':os.environ['GITHUB_RUN_ID'],'event':os.environ['GITHUB_EVENT_NAME']}
-          try:
-            runs=requests.get('https://api.github.com/repos/mailcoimbra-cell/WineFlow/actions/runs?per_page=24',headers={'Authorization':'Bearer '+os.environ['GH_TOKEN']},timeout=12).json()['workflow_runs']
-            d['recent']=[[r['id'],r['created_at'],r['event'],r['conclusion']] for r in runs]
-          except Exception:pass
-          for i,w in json.loads(Path('dist/data.json').read_text())['wines'].items():
-            if not i.startswith('carm-reserva-') or 'p' not in w['shops']:continue
-            try:
-              r=requests.get(w['shops']['p']['link'],timeout=20)
-              s=bs4.BeautifulSoup(r.content,'html.parser')
-              d[i]=[r.status_code,s.title.get_text(strip=True)[:85],[x.get('content') for x in s.select('.sales [content]')][:3],[' '.join(x.stripped_strings)[:100] for x in s.select('.price')][:2]]
-            except Exception as e:d[i]=type(e).__name__
-          file.write_text(json.dumps(d,ensure_ascii=False))
-          PY
-          git add dist/check.json
-          git commit -m "WineFlow · Verificação de preços e estado da recolha" && git push origin HEAD:main
       - name: Recolher e validar preços
         run: |
           mkdir -p dist
           if test -f dist/data.json; then cp dist/data.json /tmp/previous.json; fi
-          python scan.py
+          python scan.py || { sleep 90; python scan.py; }
           node alerts.cjs /tmp/previous.json
       - name: Publicar dados
         run: |
